@@ -17,6 +17,8 @@
 #include "ble_spp_server.h"
 #include "driver/uart.h"
 
+#include "driver/gpio.h"
+
 static int ble_spp_server_gap_event(struct ble_gap_event *event, void *arg);
 static uint8_t own_addr_type;
 int gatt_svr_register(void);
@@ -25,6 +27,12 @@ static bool conn_handle_subs[CONFIG_BT_NIMBLE_MAX_CONNECTIONS + 1];
 static uint16_t ble_spp_svc_gatt_read_val_handle;
 
 void ble_store_config_init(void);
+
+// ====== 继电器引脚（左=23，右=22）======
+#define L_RELAY GPIO_NUM_23
+#define R_RELAY GPIO_NUM_22
+// 低电平触发模块：ON=0；若是高电平触发改为 1
+#define RELAY_ON_LEVEL 1
 
 /**
  * Logs information about a connection to the console.
@@ -254,6 +262,11 @@ void ble_spp_server_host_task(void *param)
     nimble_port_freertos_deinit();
 }
 
+static inline void relay_write(gpio_num_t pin, bool on)
+{
+    gpio_set_level(pin, on ? RELAY_ON_LEVEL : !RELAY_ON_LEVEL);
+}
+
 /* Callback function for custom service */
 static int  ble_svc_gatt_handler(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
@@ -287,6 +300,12 @@ static int  ble_svc_gatt_handler(uint16_t conn_handle, uint16_t attr_handle, str
                         } else {
                             MODLOG_DFLT(INFO, "failed to alloc mbuf for pong\n");
                         }
+                    }
+                    else if (buf[0] == 'L') {
+                        relay_write(L_RELAY, buf[1]);
+                    }
+                    else if (buf[0] == 'R') {
+                        relay_write(R_RELAY, buf[1]);
                     }
 
                     free(buf);
@@ -445,6 +464,22 @@ static void ble_spp_uart_init(void)
 }
 
 
+static void init_relays(void)
+{
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL<<L_RELAY) | (1ULL<<R_RELAY),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = 0,
+        .pull_down_en = 0,
+        .intr_type = GPIO_INTR_DISABLE
+    };
+    gpio_config(&io);
+    relay_write(L_RELAY, false);
+    relay_write(R_RELAY, false);
+}
+
+
+
 void
 app_main(void)
 {
@@ -457,6 +492,8 @@ app_main(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+    
+    init_relays();
 
     ret = nimble_port_init();
     if (ret != ESP_OK) {
